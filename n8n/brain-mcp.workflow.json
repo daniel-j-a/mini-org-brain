@@ -1,0 +1,234 @@
+{
+  "name": "Brain – MCP",
+  "nodes": [
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Search decisions made in company meetings. Use for 'what did we decide about X'. Pass 2-6 keywords (e.g. 'second supplier motor controllers'), not a full sentence. Returns all matching decisions with date and meeting. If several decisions on the same topic disagree, the most recent one stands: tell the user about the conflict and name both meetings. Every result has a source_url: always cite it to the user.",
+        "operation": "executeQuery",
+        "query": "select * from brain.search_decisions($1)",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('query', 'Keywords describing the topic of the decision', 'string') ] }}"
+        }
+      },
+      "id": "cba3bcac-92b6-45e2-803b-02c8774bd09a",
+      "name": "search_decisions",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.5,
+      "position": [
+        0,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Find meetings by keyword. Use for 'where is X discussed' or 'which meeting talked about Y'. Returns meeting_id, title, date and summary; call get_meeting with the meeting_id for full detail. Every result has a source_url: always cite it to the user.",
+        "operation": "executeQuery",
+        "query": "select * from brain.search_meetings($1)",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('query', 'Keywords to search meeting notes for', 'string') ] }}"
+        }
+      },
+      "id": "e44c2c03-f441-41ba-bdf6-295937bb2bc1",
+      "name": "search_meetings",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.5,
+      "position": [
+        144,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "List action items from meetings. All filters are optional; leave a filter empty to not filter on it. owner = a person's name (first name works). status = open, in_progress, done or cancelled. overdue = 'true' for only overdue actions, 'false' for only not-overdue. owner_status 'left' means the owner has left the company; 'unmatched' means the name in the notes did not match a known person. Every result has a source_url: always cite it to the user.",
+        "operation": "executeQuery",
+        "query": "select * from brain.get_actions($1, $2, $3)",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('owner', 'Person name to filter by, or empty', 'string', ''), $fromAI('status', 'open, in_progress, done, cancelled, or empty', 'string', ''), $fromAI('overdue', 'true, false, or empty', 'string', '') ] }}"
+        }
+      },
+      "id": "89deba8d-445b-4d01-bfb1-2a995e3e8664",
+      "name": "get_actions",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.5,
+      "position": [
+        304,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Find who owns something: a supplier relationship, a purchase order, an open hiring role, or an open action. Pass the name of the thing (e.g. 'Ostra', 'PO-26-0109', 'firmware engineer'). owner_status 'left' means that person has left the company, so the item is effectively orphaned. Every result has a source_url: always cite it to the user.",
+        "operation": "executeQuery",
+        "query": "select * from brain.who_owns($1)",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('entity', 'The supplier, PO number, role or task to find the owner of', 'string') ] }}"
+        }
+      },
+      "id": "2a015a7d-693f-48dd-9be8-d2f6212844be",
+      "name": "who_owns",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.5,
+      "position": [
+        448,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Recruiting pipeline status from the ATS. Pass a candidate name or a role name; leave empty to list all active candidates. is_stuck = true means the candidate has been in the same stage for more than 14 days. Every result has a source_url: always cite it to the user.",
+        "operation": "executeQuery",
+        "query": "select * from brain.candidate_status($1)",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('name_or_role', 'Candidate name or role, or empty for all active candidates', 'string', '') ] }}"
+        }
+      },
+      "id": "6bd5324e-c4f7-4a2a-af45-031ab7181049",
+      "name": "candidate_status",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.5,
+      "position": [
+        608,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Look up purchase orders from the ERP by PO number (e.g. PO-26-0109), supplier name, or description keyword; leave empty for all open POs. flags lists problems: no owner, owner has left, or stale (stuck in draft/awaiting approval for over 14 days). Every result has a source_url: always cite it to the user.",
+        "operation": "executeQuery",
+        "query": "select * from brain.po_lookup($1)",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('query', 'PO number, supplier name or keyword, or empty for all open POs', 'string', '') ] }}"
+        }
+      },
+      "id": "c5fa92a7-e523-498f-b9b0-58cf5786c56b",
+      "name": "po_lookup",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.5,
+      "position": [
+        752,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Get one meeting in full: attendees, summary, decisions, actions with owners and due dates, and open questions. Needs a numeric meeting_id from search_meetings, search_decisions or get_actions. Every result has a source_url: always cite it to the user.",
+        "operation": "executeQuery",
+        "query": "select brain.get_meeting($1::bigint) as meeting",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('meeting_id', 'Numeric meeting id', 'number') ] }}"
+        }
+      },
+      "id": "c78e9a9a-7ef3-45bb-b352-ca87d21838c5",
+      "name": "get_meeting",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.5,
+      "position": [
+        896,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "path": "CHANGE-ME-to-a-long-random-string"
+      },
+      "type": "@n8n/n8n-nodes-langchain.mcpTrigger",
+      "typeVersion": 2.1,
+      "position": [
+        304,
+        -16
+      ],
+      "id": "8cb9f48d-7a72-474e-85a0-39354bfaf4cb",
+      "name": "MCP Server Trigger"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "search_decisions": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "search_meetings": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "get_actions": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "who_owns": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "candidate_status": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "po_lookup": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "get_meeting": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,159 @@
+{
+  "name": "Brain – Drift check",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "7443efef-f3fa-42a6-bd13-a4c7f8654331",
+      "name": "Every Monday 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -32,
+        -144
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select brain.drift_report() as report",
+        "options": {}
+      },
+      "id": "e528921e-a9f6-494d-96d4-0b0ab3b80f66",
+      "name": "Run drift report",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        192,
+        -144
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Drift report JSON:\n\n{{ JSON.stringify($json.report, null, 2) }}",
+        "messages": {
+          "messageValues": [
+            {
+              "message": "You write the Monday \"drift check\" digest for Brightfold Robotics' #brain Slack channel.\n\nYou get a JSON report with four lists: overdue_actions, action_owner_issues (open actions whose owner has left or couldn't be matched), stuck_candidates (in the same hiring stage for over 14 days) and po_issues (purchase orders with no owner, an owner who has left, or stuck in draft/approval).\n\nWrite the digest:\n- Slack mrkdwn only: *bold*, bullets with \"•\", links as <url|short label>. No markdown headings (#), no tables.\n- Start with one line: \"*Drift check – <date>*\" and a one-sentence overview (counts).\n- Then group by WHO needs to act, one section per person, in bold. For each item: what it is, why it's flagged (e.g. \"12 days overdue\"), the concrete next step, and a source link.\n- Items owned by someone who has left, or with no owner, go in a section \"*Needs a new owner*\", and suggest the most sensible person from the data (e.g. the supplier owner, the hiring manager, or Priya Raman as Head of Operations).\n- For stuck candidates, the hiring manager is the person to act.\n- Be brief: at most ~250 words. No preamble, no sign-off.\n- If every list is empty, reply only: \"*Drift check – <date>*\\nNothing has drifted this week. ✅\"\n- Only use facts from the JSON. Never invent items."
+            }
+          ]
+        }
+      },
+      "id": "48f8104f-092e-48b1-be61-6f3c35504c3c",
+      "name": "Write digest",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        416,
+        -144
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "claude-haiku-5-5"
+        },
+        "options": {
+          "maxTokensToSample": 2048,
+          "temperature": 0.2
+        }
+      },
+      "id": "94ce755e-fab2-499b-ab90-1cfb2665cd8b",
+      "name": "Claude Haiku",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [
+        416,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#brain"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "unfurl_links": false
+        }
+      },
+      "id": "f7a77ca5-6fd4-44bd-9306-ec5f71d4a0ff",
+      "name": "Post to #brain",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        672,
+        -144
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Every Monday 08:00": {
+      "main": [
+        [
+          {
+            "node": "Run drift report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run drift report": {
+      "main": [
+        [
+          {
+            "node": "Write digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write digest": {
+      "main": [
+        [
+          {
+            "node": "Post to #brain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Haiku": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Write digest",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/London"
+  }
+}
