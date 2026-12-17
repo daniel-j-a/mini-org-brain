@@ -371,6 +371,11 @@ begin
   if coalesce(p ->> 'source_url', '') = '' then
     raise exception 'ingest_meeting: source_url is required';
   end if;
+  -- A meeting someone corrected by hand in Slack is never silently overwritten by a re-ingest.
+  if exists (select 1 from meetings m join corrections c on c.meeting_id = m.id
+             where m.source_doc_id = nullif(p ->> 'source_doc_id', '')) then
+    raise exception 'ingest_meeting: this doc''s meeting was corrected by hand in Slack; delete the meeting first to re-ingest it';
+  end if;
 
   insert into meetings (title, meeting_date, attendees, summary, open_questions,
                         source_url, source_doc_id, raw_text, review_status, ingested_at)
@@ -469,6 +474,133 @@ begin
     raise exception 'set_meeting_review: no meeting %', p_meeting_id;
   end if;
   return v_status;
+end $$;
+
+-- Corrections (Slack "Needs edit" form) -------------------------------------------
+-- Corrections change only the brain's structured copy of a meeting. The Google Doc is never
+-- edited and the brain keeps read-only Drive access. Every change is logged here: who, when, old → new.
+create table if not exists brain.corrections (
+  id            bigint generated always as identity primary key,
+  meeting_id    bigint not null references brain.meetings (id) on delete cascade,
+  action_id     bigint references brain.actions (id) on delete set null,
+  field         text not null check (field in ('owner', 'due_date', 'removed', 'note')),
+  old_value     text,
+  new_value     text,
+  corrected_by  text not null,            -- Slack user id
+  corrected_at  timestamptz not null default now()
+);
+create index if not exists corrections_meeting_idx on brain.corrections (meeting_id);
+alter table brain.corrections enable row level security;
+
+-- One meeting as the review form and the Slack message need it (same shape as ingest_meeting's result,
+-- plus action ids and the list of active people for the owner picker). Removed actions are left out.
+create or replace function brain.meeting_review(p_meeting_id bigint)
+returns jsonb
+language sql stable set search_path = brain, pg_temp as $$
+  select jsonb_build_object(
+    'meeting_id',     m.id,
+    'title',          m.title,
+    'meeting_date',   m.meeting_date,
+    'source_url',     m.source_url,
+    'review_status',  m.review_status,
+    'decisions', coalesce((select jsonb_agg(jsonb_build_object('topic', d.topic, 'decision', d.decision) order by d.id)
+                           from decisions d where d.meeting_id = m.id), '[]'::jsonb),
+    'actions', coalesce((select jsonb_agg(jsonb_build_object(
+                             'action_id',    a.id,
+                             'description',  a.description,
+                             'owner_id',     a.owner_id,
+                             'owner',        coalesce(p.full_name, a.owner_name_raw, 'UNASSIGNED'),
+                             'owner_status', case when a.owner_id is null then 'unmatched' else p.status end,
+                             'due_date',     a.due_date,
+                             'status',       a.status) order by a.id)
+                         from actions a left join people p on p.id = a.owner_id
+                         where a.meeting_id = m.id and a.status <> 'cancelled'), '[]'::jsonb),
+    'open_questions', to_jsonb(m.open_questions),
+    'unmatched_owners', coalesce((select jsonb_agg(distinct a.owner_name_raw) from actions a
+                                  where a.meeting_id = m.id and a.owner_id is null
+                                    and a.owner_name_raw is not null and a.status <> 'cancelled'), '[]'::jsonb),
+    'owners_who_have_left', coalesce((select jsonb_agg(distinct p.full_name) from actions a join people p on p.id = a.owner_id
+                                      where a.meeting_id = m.id and p.status = 'left' and a.status <> 'cancelled'), '[]'::jsonb),
+    'people', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', full_name) order by full_name)
+                        from people where status = 'active'), '[]'::jsonb),
+    'corrections', (select count(*) from corrections c where c.meeting_id = m.id))
+  from meetings m
+  where m.id = p_meeting_id
+$$;
+
+-- Applies the Slack form. p_changes is a list of {action_id, owner_id?, due_date?, remove?}.
+-- Only real changes are applied and logged; the meeting is then marked confirmed.
+create or replace function brain.correct_meeting(p_meeting_id bigint, p_changes jsonb, p_note text, p_user text)
+returns jsonb
+language plpgsql volatile set search_path = brain, pg_temp as $$
+declare
+  v_item      jsonb;
+  v_action    actions%rowtype;
+  v_owner_id  bigint;
+  v_due       date;
+  v_old       text;
+  v_new       text;
+  v_count     int := 0;
+  v_note      text := nullif(trim(coalesce(p_note, '')), '');
+begin
+  if coalesce(trim(p_user), '') = '' then
+    raise exception 'correct_meeting: user is required';
+  end if;
+  perform 1 from meetings where id = p_meeting_id;
+  if not found then
+    raise exception 'correct_meeting: no meeting %', p_meeting_id;
+  end if;
+
+  for v_item in
+    select value from jsonb_array_elements(
+      case when jsonb_typeof(p_changes) = 'array' then p_changes else '[]'::jsonb end)
+  loop
+    select * into v_action from actions
+    where id = (v_item ->> 'action_id')::bigint and meeting_id = p_meeting_id
+    for update;
+    if not found then
+      raise exception 'correct_meeting: action % is not in meeting %', v_item ->> 'action_id', p_meeting_id;
+    end if;
+
+    if coalesce((v_item ->> 'remove')::boolean, false) then
+      if v_action.status <> 'cancelled' then
+        update actions set status = 'cancelled' where id = v_action.id;
+        insert into corrections (meeting_id, action_id, field, old_value, new_value, corrected_by)
+        values (p_meeting_id, v_action.id, 'removed', v_action.status, 'cancelled', p_user);
+        v_count := v_count + 1;
+      end if;
+      continue;
+    end if;
+
+    v_owner_id := nullif(v_item ->> 'owner_id', '')::bigint;
+    if v_owner_id is not null and v_owner_id is distinct from v_action.owner_id then
+      select full_name into v_new from people where id = v_owner_id and status = 'active';
+      if v_new is null then
+        raise exception 'correct_meeting: person % is not an active employee', v_owner_id;
+      end if;
+      v_old := coalesce((select full_name from people where id = v_action.owner_id), v_action.owner_name_raw);
+      update actions set owner_id = v_owner_id where id = v_action.id;
+      insert into corrections (meeting_id, action_id, field, old_value, new_value, corrected_by)
+      values (p_meeting_id, v_action.id, 'owner', v_old, v_new, p_user);
+      v_count := v_count + 1;
+    end if;
+
+    v_due := brain.try_date(v_item ->> 'due_date');
+    if v_due is not null and v_due is distinct from v_action.due_date then
+      update actions set due_date = v_due where id = v_action.id;
+      insert into corrections (meeting_id, action_id, field, old_value, new_value, corrected_by)
+      values (p_meeting_id, v_action.id, 'due_date', v_action.due_date::text, v_due::text, p_user);
+      v_count := v_count + 1;
+    end if;
+  end loop;
+
+  if v_note is not null then
+    insert into corrections (meeting_id, field, new_value, corrected_by)
+    values (p_meeting_id, 'note', left(v_note, 2000), p_user);
+  end if;
+
+  update meetings set review_status = 'confirmed' where id = p_meeting_id;
+  return jsonb_build_object('meeting_id', p_meeting_id, 'changes', v_count, 'note_saved', v_note is not null);
 end $$;
 
 -- Only the postgres role (n8n) may execute these.
